@@ -14,6 +14,7 @@ declare module 'next-auth' {
             allowedBookingType?: string | null;
             branchId?: number;
             branchName?: string;
+            mustChangePassword?: boolean;
         };
     }
 
@@ -26,6 +27,8 @@ declare module 'next-auth' {
         allowedBookingType?: string | null;
         branchId?: number;
         branchName?: string;
+        mustChangePassword?: boolean;
+        pwdAt?: number;
     }
 }
 
@@ -37,5 +40,7 @@ declare module 'next-auth/jwt' {
         allowedBookingType?: string | null;
         branchId?: number;
         branchName?: string;
+        mustChangePassword?: boolean;
+        pwdAt?: number;
     }
 }

@@ -27,6 +27,9 @@ export async function middleware(request: NextRequest) {
     if (isPublicRoute) {
         // Redirect to dashboard/bookings if already logged in
         if (token && pathname === '/auth/login') {
+            if (token.mustChangePassword) {
+                return NextResponse.redirect(new URL('/auth/change-password', request.url));
+            }
             const redirectUrl = token.role === 'ADMIN' 
                 ? '/admin/overview' 
                 : (isCSRole(token.role as string) ? '/service-center/bookings' : '/service-center/dashboard');
@@ -42,6 +45,29 @@ export async function middleware(request: NextRequest) {
         // จะหายหลังผู้ใช้ login เสร็จ
         loginUrl.searchParams.set('callbackUrl', pathname + request.nextUrl.search);
         return NextResponse.redirect(loginUrl);
+    }
+
+    // บังคับเปลี่ยนรหัสผ่าน: ผู้ใช้ที่ยังมี flag ต้องไปหน้าเปลี่ยนรหัสก่อน ใช้ส่วนอื่นของระบบไม่ได้
+    // (ฝั่ง API ก็บล็อกด้วย กันเรียก API ตรง ๆ ข้ามหน้า UI)
+    if (token.mustChangePassword) {
+        const allowedPage = pathname === '/auth/change-password';
+        const allowedApi = pathname === '/api/users/change-password';
+        if (pathname.startsWith('/api/')) {
+            if (!allowedApi) {
+                return NextResponse.json(
+                    { success: false, error: 'กรุณาเปลี่ยนรหัสผ่านก่อนใช้งานระบบ', code: 'PASSWORD_CHANGE_REQUIRED' },
+                    { status: 403 }
+                );
+            }
+        } else if (!allowedPage) {
+            return NextResponse.redirect(new URL('/auth/change-password', request.url));
+        }
+        return NextResponse.next();
+    }
+
+    // เปลี่ยนรหัสเสร็จแล้ว (หรือไม่จำเป็น) ไม่ควรเข้าหน้าบังคับเปลี่ยนซ้ำ
+    if (pathname === '/auth/change-password') {
+        return NextResponse.redirect(new URL('/', request.url));
     }
 
     const isUserCS = isCSRole(token.role as string);

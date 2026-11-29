@@ -10,10 +10,11 @@ import { useSession } from 'next-auth/react';
 import { Card, CardContent, CardHeader, CardTitle, Button, Input, LoadingPage } from '@/components/ui';
 import { Header } from '@/components/layouts';
 import { LineNotificationCard } from '@/components/profile/LineNotificationCard';
-import { User, Lock, Eye, EyeOff, Check } from 'lucide-react';
+import { User, Lock, Eye, EyeOff, Check, Dices } from 'lucide-react';
+import { generateSuggestedPassword, PASSWORD_RULES_TEXT } from '@/lib/password-policy';
 
 export default function ProfilePage() {
-    const { data: session, status } = useSession();
+    const { data: session, status, update } = useSession();
 
     const [formData, setFormData] = useState({
         currentPassword: '',
@@ -30,6 +31,12 @@ export default function ProfilePage() {
 
     if (status === 'loading') return <LoadingPage />;
 
+    const handleSuggest = () => {
+        const pw = generateSuggestedPassword({ email: session?.user?.email, fullName: session?.user?.name });
+        setFormData({ ...formData, newPassword: pw, confirmPassword: pw });
+        setShowPasswords({ ...showPasswords, new: true, confirm: true });
+    };
+
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         setIsLoading(true);
@@ -45,6 +52,8 @@ export default function ProfilePage() {
             const data = await res.json();
 
             if (data.success) {
+                // ให้ session ปัจจุบันรับเวลาเปลี่ยนรหัสใหม่ (ไม่งั้นจะถูกตัดเหมือน session ของเครื่องอื่น)
+                await update();
                 setMessage({ type: 'success', text: data.message });
                 setFormData({ currentPassword: '', newPassword: '', confirmPassword: '' });
             } else {
@@ -158,9 +167,10 @@ export default function ProfilePage() {
                                         type={showPasswords.new ? 'text' : 'password'}
                                         value={formData.newPassword}
                                         onChange={(e) => setFormData({ ...formData, newPassword: e.target.value })}
-                                        placeholder="กรอกรหัสผ่านใหม่ (อย่างน้อย 4 ตัวอักษร)"
+                                        placeholder="กรอกรหัสผ่านใหม่ (อย่างน้อย 12 ตัวอักษร)"
                                         required
-                                        minLength={4}
+                                        minLength={12}
+                                        className="pr-10"
                                     />
                                     <button
                                         type="button"
@@ -183,6 +193,7 @@ export default function ProfilePage() {
                                         onChange={(e) => setFormData({ ...formData, confirmPassword: e.target.value })}
                                         placeholder="กรอกรหัสผ่านใหม่อีกครั้ง"
                                         required
+                                        className="pr-10"
                                     />
                                     <button
                                         type="button"
@@ -192,7 +203,23 @@ export default function ProfilePage() {
                                         {showPasswords.confirm ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                                     </button>
                                 </div>
+                                <div className="mt-2 flex justify-end">
+                                    <button
+                                        type="button"
+                                        onClick={handleSuggest}
+                                        className="inline-flex items-center gap-1.5 text-sm text-blue-600 hover:text-blue-800"
+                                    >
+                                        <Dices className="w-4 h-4" />
+                                        สุ่มรหัสผ่านให้
+                                    </button>
+                                </div>
                             </div>
+
+                            <ul className="text-xs text-gray-500 list-disc pl-5 space-y-0.5">
+                                {PASSWORD_RULES_TEXT.map((r) => (
+                                    <li key={r}>{r}</li>
+                                ))}
+                            </ul>
 
                             <div className="pt-2">
                                 <Button type="submit" disabled={isLoading} className="w-full">

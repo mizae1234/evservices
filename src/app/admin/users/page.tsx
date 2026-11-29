@@ -4,7 +4,7 @@
 'use client';
 
 import { useEffect, useState, useCallback } from 'react';
-import { Card, CardContent, CardHeader, CardTitle, Button, ConfirmModal, Input, LoadingPage } from '@/components/ui';
+import { Card, CardContent, CardHeader, CardTitle, Button, ConfirmModal, Modal, Input, LoadingPage } from '@/components/ui';
 import { Header } from '@/components/layouts';
 import {
     Users,
@@ -22,6 +22,7 @@ import {
     RotateCcw,
     MessageCircle,
     Unlink,
+    Copy,
 } from 'lucide-react';
 
 interface LineLink {
@@ -88,6 +89,26 @@ export default function AdminUsersPage() {
         IsActive: true,
     });
     const [isSaving, setIsSaving] = useState(false);
+
+    // รหัสผ่านชั่วคราว (แสดงครั้งเดียว) — ใช้ modal แทน alert เพื่อให้คัดลอกได้
+    const [tempPasswordResult, setTempPasswordResult] = useState<{ fullName: string; email: string; password: string } | null>(null);
+    const [copied, setCopied] = useState(false);
+
+    const handleCopyTempPassword = async () => {
+        if (!tempPasswordResult) return;
+        try {
+            await navigator.clipboard.writeText(tempPasswordResult.password);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 2000);
+        } catch {
+            // clipboard ใช้ไม่ได้ (เช่น ไม่ใช่ https) — ผู้ใช้ยังเลือกข้อความในกล่องเพื่อคัดลอกเองได้
+        }
+    };
+
+    const closeTempPasswordModal = () => {
+        setTempPasswordResult(null);
+        setCopied(false);
+    };
     const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
     // Fetch master roles & branches once
@@ -218,9 +239,19 @@ export default function AdminUsersPage() {
             const data = await res.json();
 
             if (data.success) {
-                setMessage({ type: 'success', text: data.message || 'สำเร็จ' });
                 fetchUsers();
-                setTimeout(() => setShowModal(false), 1200);
+                if (modalMode === 'create' && data.data?.temporaryPassword) {
+                    // สร้างผู้ใช้ใหม่: ปิดฟอร์มแล้วแสดงรหัสชั่วคราวใน modal ที่คัดลอกได้
+                    setShowModal(false);
+                    setTempPasswordResult({
+                        fullName: data.data.FullName,
+                        email: data.data.Email,
+                        password: data.data.temporaryPassword,
+                    });
+                } else {
+                    setMessage({ type: 'success', text: data.message || 'สำเร็จ' });
+                    setTimeout(() => setShowModal(false), 1200);
+                }
             } else {
                 setMessage({ type: 'error', text: data.error || 'เกิดข้อผิดพลาด' });
             }
@@ -275,14 +306,14 @@ export default function AdminUsersPage() {
     };
 
     const handleResetPassword = async (user: User) => {
-        if (!confirm(`ต้องการรีเซ็ตรหัสผ่านของ "${user.FullName}" หรือไม่?`)) return;
+        if (!confirm(`ต้องการออกรหัสผ่านชั่วคราวให้ "${user.FullName}" หรือไม่?\n(รหัสเดิมจะใช้ไม่ได้ และผู้ใช้ต้องตั้งรหัสใหม่เมื่อเข้าสู่ระบบ)`)) return;
 
         try {
             const res = await fetch(`/api/users/${user.UserID}/reset-password`, { method: 'POST' });
             const data = await res.json();
 
             if (data.success) {
-                alert(data.message);
+                setTempPasswordResult({ fullName: user.FullName, email: user.Email, password: data.temporaryPassword });
             } else {
                 alert(data.error || 'เกิดข้อผิดพลาด');
             }
@@ -325,6 +356,42 @@ export default function AdminUsersPage() {
                     {lineMessage.text}
                 </div>
             )}
+
+            <Modal
+                isOpen={Boolean(tempPasswordResult)}
+                onClose={closeTempPasswordModal}
+                title="รหัสผ่านชั่วคราว"
+                size="md"
+            >
+                {tempPasswordResult && (
+                    <div className="space-y-4">
+                        <p className="text-sm text-gray-600">
+                            ผู้ใช้: <span className="font-medium text-gray-900">{tempPasswordResult.fullName}</span>
+                            <br />
+                            <span className="text-gray-500">{tempPasswordResult.email}</span>
+                        </p>
+                        <div className="flex items-stretch gap-2">
+                            <input
+                                readOnly
+                                value={tempPasswordResult.password}
+                                onFocus={(e) => e.currentTarget.select()}
+                                className="flex-1 min-w-0 px-3 py-2 border border-gray-300 rounded-lg bg-gray-50 font-mono text-lg tracking-wide text-gray-900 select-all"
+                            />
+                            <Button type="button" variant="outline" onClick={handleCopyTempPassword}>
+                                {copied ? <Check className="w-4 h-4 mr-1.5" /> : <Copy className="w-4 h-4 mr-1.5" />}
+                                {copied ? 'คัดลอกแล้ว' : 'คัดลอก'}
+                            </Button>
+                        </div>
+                        <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-3">
+                            รหัสนี้แสดงครั้งเดียว กรุณาแจ้งผู้ใช้ผ่านช่องทางที่ปลอดภัย
+                            ผู้ใช้จะถูกบังคับตั้งรหัสผ่านใหม่เมื่อเข้าสู่ระบบ
+                        </p>
+                        <div className="flex justify-end">
+                            <Button type="button" onClick={closeTempPasswordModal}>ปิด</Button>
+                        </div>
+                    </div>
+                )}
+            </Modal>
 
             <ConfirmModal
                 isOpen={Boolean(unlinkTarget)}
@@ -698,7 +765,7 @@ export default function AdminUsersPage() {
                                 />
                                 {modalMode === 'create' && (
                                     <p className="text-xs text-gray-500 mt-1">
-                                        รหัสผ่านเริ่มต้นจะเป็นชื่อก่อน @ เช่น admin@demo.com = admin
+                                        ระบบจะสุ่มรหัสผ่านชั่วคราวให้ และบังคับให้ผู้ใช้ตั้งรหัสใหม่เองเมื่อเข้าสู่ระบบครั้งแรก
                                     </p>
                                 )}
                             </div>

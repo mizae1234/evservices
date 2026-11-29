@@ -6,12 +6,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import prisma from '@/lib/prisma';
-import bcrypt from 'bcryptjs';
-
-// Helper: Get default password from email (prefix before @)
-function getDefaultPassword(email: string): string {
-    return email.split('@')[0];
-}
+import { generateTempPassword, hashPassword } from '@/lib/temp-password';
 
 // GET /api/users - Get all users
 export async function GET(request: NextRequest) {
@@ -162,9 +157,9 @@ export async function POST(request: NextRequest) {
             );
         }
 
-        // Generate default password from email prefix
-        const defaultPassword = getDefaultPassword(Email);
-        const hashedPassword = await bcrypt.hash(defaultPassword, 10);
+        // รหัสชั่วคราวแบบสุ่ม ไม่อิงอีเมล — ผู้ใช้ต้องตั้งรหัสใหม่เองตอน login ครั้งแรก
+        const temporaryPassword = generateTempPassword();
+        const hashedPassword = await hashPassword(temporaryPassword);
 
         const user = await prisma.cM_User.create({
             data: {
@@ -174,6 +169,7 @@ export async function POST(request: NextRequest) {
                 RoleID: parseInt(RoleID),
                 BranchID: BranchID ? parseInt(BranchID) : null,
                 PasswordHash: hashedPassword,
+                MustChangePassword: true,
                 IsActive: true,
             },
             include: {
@@ -188,9 +184,9 @@ export async function POST(request: NextRequest) {
                 UserID: user.UserID,
                 Email: user.Email,
                 FullName: user.FullName,
-                defaultPassword, // Return so admin can inform user
+                temporaryPassword, // แสดงให้แอดมินครั้งเดียวเพื่อแจ้งผู้ใช้
             },
-            message: `สร้างผู้ใช้สำเร็จ รหัสผ่านเริ่มต้น: ${defaultPassword}`,
+            message: `สร้างผู้ใช้สำเร็จ รหัสผ่านชั่วคราว: ${temporaryPassword} (ผู้ใช้ต้องตั้งรหัสใหม่เมื่อเข้าสู่ระบบครั้งแรก)`,
         });
     } catch (error) {
         console.error('Error creating user:', error);

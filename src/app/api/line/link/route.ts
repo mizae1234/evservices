@@ -10,6 +10,7 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import prisma from '@/lib/prisma';
+import { isLocked, registerFailedAttempt as registerAccountFailedAttempt } from '@/lib/login-lockout';
 import { getLineProfile, isLiffConfigured, isLineConfigured, linePush, textMessage, verifyLineIdToken } from '@/lib/line';
 
 const MAX_ATTEMPTS_PER_TOKEN = 5;
@@ -107,7 +108,13 @@ export async function POST(request: NextRequest) {
             },
         });
 
-        if (!user || !(await bcrypt.compare(password, user.PasswordHash))) {
+        // เส้นทางนี้ตรวจรหัสผ่านเหมือนหน้า login จึงต้องใช้ตัวนับ/ล็อกบัญชีเดียวกัน
+        // ไม่งั้นขอ token ใหม่ทาง LINE ไปเรื่อย ๆ เพื่อเดารหัสโดยอ้อมการล็อกได้
+        const passwordOk = user ? await bcrypt.compare(password, user.PasswordHash) : false;
+        if (!user || !passwordOk || isLocked(user)) {
+            if (user && !passwordOk && !isLocked(user)) {
+                await registerAccountFailedAttempt(user.UserID);
+            }
             const attempts = await registerFailedAttempt(tokenRecord.TokenID);
             const remaining = Math.max(0, MAX_ATTEMPTS_PER_TOKEN - attempts);
             return NextResponse.json({

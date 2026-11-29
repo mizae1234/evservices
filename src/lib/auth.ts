@@ -5,7 +5,93 @@ import { NextAuthOptions } from 'next-auth';
 import CredentialsProvider from 'next-auth/providers/credentials';
 import bcrypt from 'bcryptjs';
 import prisma from './prisma';
+import { rateLimit } from './rate-limit';
+import { getClientIpFromHeaders } from './login-rate-limit';
+import { BCRYPT_COST } from './temp-password';
+import { clearFailedAttempts, isLocked, registerFailedAttempt } from './login-lockout';
 import { SessionUser, UserRole } from '@/types';
+
+// ข้อความเดียวสำหรับทุกกรณีที่ login ไม่ผ่าน (ไม่มีบัญชี/รหัสผิด/ถูกระงับ/ถูกล็อก/ลองถี่เกิน)
+// เพื่อไม่ให้ผู้โจมตีรู้ว่าอีเมลไหนมีอยู่หรือบัญชีอยู่สถานะใด
+const LOGIN_FAILED_MESSAGE = 'อีเมลหรือรหัสผ่านไม่ถูกต้อง หากลองผิดหลายครั้ง กรุณารอ 15 นาทีหรือติดต่อผู้ดูแลระบบ';
+
+// hash หลอกไว้เทียบเวลาเมื่อไม่พบอีเมล ให้เวลาตอบใกล้เคียงกับกรณีมีบัญชี (กัน timing enumeration)
+// สร้างจริงด้วย cost เดียวกับรหัสผู้ใช้ (ไม่ hard-code เพราะ bcrypt จะคืนค่าทันทีถ้า hash ผิดรูปแบบ ทำให้เวลาต่างกัน)
+let dummyHashPromise: Promise<string> | null = null;
+function getDummyHash(): Promise<string> {
+    dummyHashPromise ??= bcrypt.hash('dummy-password-for-timing', BCRYPT_COST);
+    return dummyHashPromise;
+}
+
+const IP_MAX_ATTEMPTS = 30;
+const IP_WINDOW_MS = 15 * 60 * 1000;
+
+async function authorizeCredentials(
+    credentials: Record<'email' | 'password', string> | undefined,
+    req: { headers?: unknown }
+) {
+    if (!credentials?.email || !credentials?.password) {
+        throw new Error(LOGIN_FAILED_MESSAGE);
+    }
+
+    // จำกัดจำนวนครั้งต่อ IP (ชั้นเสริม ครอบคลุมอีเมลที่ไม่มีในระบบด้วย)
+    const ip = getClientIpFromHeaders(req?.headers as Record<string, string | string[] | undefined> | undefined);
+    // หา IP ไม่ได้ ('unknown') = ไม่ได้อยู่หลัง proxy ที่ตั้ง X-Real-IP (เช่นตอน dev) → ข้ามขั้นนี้
+    // ไม่งั้นทุกคนจะใช้โควตาถังเดียวกันและล็อกกันเอง; การล็อกต่อบัญชียังทำงานตามปกติ
+    if (ip !== 'unknown' && !rateLimit(`login:${ip}`, IP_MAX_ATTEMPTS, IP_WINDOW_MS)) {
+        throw new Error(LOGIN_FAILED_MESSAGE);
+    }
+
+    const user = await prisma.cM_User.findUnique({
+        where: { Email: credentials.email },
+        include: {
+            Role: true,
+            Branch: true,
+        },
+    });
+
+    // เทียบรหัสทุกครั้ง (แม้ไม่พบบัญชีหรือถูกล็อก) เพื่อให้เวลาตอบสม่ำเสมอ
+    const isPasswordValid = await bcrypt.compare(
+        credentials.password,
+        user?.PasswordHash ?? (await getDummyHash())
+    );
+
+    if (!user) {
+        throw new Error(LOGIN_FAILED_MESSAGE);
+    }
+
+    // บัญชีถูกล็อกอยู่: ไม่นับครั้งผิดเพิ่ม และต่อให้รหัสถูกก็ไม่ให้เข้า
+    if (isLocked(user)) {
+        throw new Error(LOGIN_FAILED_MESSAGE);
+    }
+
+    if (!isPasswordValid) {
+        await registerFailedAttempt(user.UserID);
+        throw new Error(LOGIN_FAILED_MESSAGE);
+    }
+
+    // บัญชีถูกระงับ: ตอบเหมือนรหัสผิด ไม่เปิดเผยสถานะบัญชี
+    if (!user.IsActive) {
+        throw new Error(LOGIN_FAILED_MESSAGE);
+    }
+
+    if (user.FailedLoginCount > 0 || user.LockedUntil) {
+        await clearFailedAttempts(user.UserID);
+    }
+
+    return {
+        id: user.UserID.toString(),
+        email: user.Email,
+        name: user.FullName,
+        role: user.Role.RoleCode as UserRole,
+        roleName: user.Role.RoleName,
+        allowedBookingType: user.Role.AllowedBookingType || undefined,
+        branchId: user.BranchID || undefined,
+        branchName: user.Branch?.BranchName || undefined,
+        mustChangePassword: user.MustChangePassword,
+        pwdAt: user.PasswordChangedAt?.getTime() ?? 0,
+    };
+}
 
 export const authOptions: NextAuthOptions = {
     providers: [
@@ -15,52 +101,36 @@ export const authOptions: NextAuthOptions = {
                 email: { label: 'Email', type: 'email' },
                 password: { label: 'Password', type: 'password' },
             },
-            async authorize(credentials) {
-                if (!credentials?.email || !credentials?.password) {
-                    throw new Error('กรุณากรอก Email และ Password');
+            async authorize(credentials, req) {
+                try {
+                    return await authorizeCredentials(credentials, req);
+                } catch (error) {
+                    // error ที่เราตั้งใจโยน (LOGIN_FAILED_MESSAGE) ส่งต่อได้ ส่วนที่ไม่คาดคิด (เช่น DB ล่ม)
+                    // ห้ามให้ข้อความภายในหลุดไปหน้า login: log ฝั่งเซิร์ฟเวอร์ แล้วตอบข้อความทั่วไป
+                    if (error instanceof Error && error.message === LOGIN_FAILED_MESSAGE) throw error;
+                    console.error('Login error:', error);
+                    throw new Error(LOGIN_FAILED_MESSAGE);
                 }
-
-                const user = await prisma.cM_User.findUnique({
-                    where: { Email: credentials.email },
-                    include: {
-                        Role: true,
-                        Branch: true,
-                    },
-                });
-
-                if (!user) {
-                    throw new Error('ไม่พบบัญชีผู้ใช้นี้');
-                }
-
-                if (!user.IsActive) {
-                    throw new Error('บัญชีนี้ถูกระงับการใช้งาน');
-                }
-
-                const isPasswordValid = await bcrypt.compare(
-                    credentials.password,
-                    user.PasswordHash
-                );
-
-                if (!isPasswordValid) {
-                    throw new Error('รหัสผ่านไม่ถูกต้อง');
-                }
-
-                return {
-                    id: user.UserID.toString(),
-                    email: user.Email,
-                    name: user.FullName,
-                    role: user.Role.RoleCode as UserRole,
-                    roleName: user.Role.RoleName,
-                    allowedBookingType: user.Role.AllowedBookingType || undefined,
-                    branchId: user.BranchID || undefined,
-                    branchName: user.Branch?.BranchName || undefined,
-                };
             },
         }),
     ],
     callbacks: {
-        async jwt({ token, user }) {
+        async jwt({ token, user, trigger }) {
+            // หลังเปลี่ยนรหัสผ่าน client เรียก session.update() → อ่านสถานะจาก DB เอง (ไม่เชื่อค่าจาก client)
+            if (trigger === 'update' && token.id) {
+                const fresh = await prisma.cM_User.findUnique({
+                    where: { UserID: parseInt(token.id) },
+                    select: { MustChangePassword: true, PasswordChangedAt: true },
+                });
+                if (fresh) {
+                    token.mustChangePassword = fresh.MustChangePassword;
+                    // รับรู้การเปลี่ยนรหัสของ session นี้เอง (session อื่นยังใช้ค่าเดิมจึงถูกตัดออก)
+                    token.pwdAt = fresh.PasswordChangedAt?.getTime() ?? 0;
+                }
+            }
             if (user) {
+                token.mustChangePassword = (user as SessionUser).mustChangePassword;
+                token.pwdAt = (user as SessionUser).pwdAt;
                 token.id = user.id;
                 token.role = (user as SessionUser).role;
                 token.roleName = (user as SessionUser).roleName;
@@ -77,6 +147,7 @@ export const authOptions: NextAuthOptions = {
                 (session.user as SessionUser).roleName = token.roleName as string | undefined;
                 (session.user as SessionUser).allowedBookingType = token.allowedBookingType as string | undefined;
                 (session.user as SessionUser).branchId = token.branchId as number | undefined;
+                (session.user as SessionUser).mustChangePassword = token.mustChangePassword as boolean | undefined;
 
                 // ดึงข้อมูลล่าสุดจาก DB ทุกครั้ง
                 if (session.user.email) {
@@ -84,8 +155,13 @@ export const authOptions: NextAuthOptions = {
                         where: { Email: session.user.email },
                         include: { Branch: true, Role: true },
                     });
-                    if (freshUser) {
+                    // ตัด session เมื่อ: บัญชีถูกระงับ, ไม่มีผู้ใช้แล้ว, หรือรหัสผ่านถูกเปลี่ยน/รีเซ็ตหลังออก token นี้
+                    if (!freshUser || !freshUser.IsActive || (token.pwdAt ?? 0) !== (freshUser.PasswordChangedAt?.getTime() ?? 0)) {
+                        return {} as typeof session;
+                    }
+                    {
                         session.user.name = freshUser.FullName;
+                        (session.user as SessionUser).mustChangePassword = freshUser.MustChangePassword;
                         (session.user as SessionUser).role = freshUser.Role.RoleCode as UserRole;
                         (session.user as SessionUser).roleName = freshUser.Role.RoleName;
                         (session.user as SessionUser).allowedBookingType = freshUser.Role.AllowedBookingType || undefined;

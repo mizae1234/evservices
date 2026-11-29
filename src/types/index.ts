@@ -34,6 +34,8 @@ export interface SessionUser {
     allowedBookingType?: string | null;
     branchId?: number;
     branchName?: string;
+    mustChangePassword?: boolean;
+    pwdAt?: number;
 }
 
 // ==========================================

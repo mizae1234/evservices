@@ -25,6 +25,10 @@ model CM_User {
   UserID        Int                 @id @default(autoincrement())
   Email         String              @unique @db.NVarChar(100)
   PasswordHash  String              @db.NVarChar(255)
+  MustChangePassword Boolean        @default(true)
+  PasswordChangedAt  DateTime?
+  FailedLoginCount   Int            @default(0)
+  LockedUntil        DateTime?
   FullName      String              @db.NVarChar(100)
   Phone         String?             @db.NVarChar(20)
   RoleID        Int
