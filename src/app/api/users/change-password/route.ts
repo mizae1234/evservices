@@ -102,6 +102,7 @@ export async function POST(request: NextRequest) {
             data: {
                 PasswordHash: hashedPassword,
                 MustChangePassword: false,
+                PasswordChangeRequiredAt: null,
                 // เวลานี้ใช้ตัด session อื่นทั้งหมดของบัญชีนี้ (session ปัจจุบันรับค่าใหม่ผ่าน session.update())
                 PasswordChangedAt: new Date(),
                 FailedLoginCount: 0,

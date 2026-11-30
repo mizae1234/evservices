@@ -8,7 +8,8 @@ import prisma from './prisma';
 import { rateLimit } from './rate-limit';
 import { getClientIpFromHeaders } from './login-rate-limit';
 import { BCRYPT_COST } from './temp-password';
-import { clearFailedAttempts, isLocked, registerFailedAttempt } from './login-lockout';
+import { isLocked, registerFailedAttempt } from './login-lockout';
+import { isPasswordChangeOverdue, suspendUser } from './password-expiry';
 import { SessionUser, UserRole } from '@/types';
 
 // ข้อความเดียวสำหรับทุกกรณีที่ login ไม่ผ่าน (ไม่มีบัญชี/รหัสผิด/ถูกระงับ/ถูกล็อก/ลองถี่เกิน)
@@ -75,9 +76,27 @@ async function authorizeCredentials(
         throw new Error(LOGIN_FAILED_MESSAGE);
     }
 
-    if (user.FailedLoginCount > 0 || user.LockedUntil) {
-        await clearFailedAttempts(user.UserID);
+    // ยังไม่เปลี่ยนรหัสผ่านเกินกำหนด → ระงับบัญชี (ADMIN ยกเว้น) ตอบเหมือนรหัสผิด
+    if (user.Role.RoleCode !== 'ADMIN') {
+        if (isPasswordChangeOverdue(user)) {
+            await suspendUser(user.UserID);
+            throw new Error(LOGIN_FAILED_MESSAGE);
+        }
     }
+
+    // บันทึกการ login ล่าสุด พร้อมล้างตัวนับรหัสผิด/การล็อก
+    await prisma.cM_User.update({
+        where: { UserID: user.UserID },
+        data: {
+            FailedLoginCount: 0,
+            LockedUntil: null,
+            LastLoginAt: new Date(),
+            // บัญชีเก่าที่ยังไม่มีเวลาเริ่มนับ ให้เริ่มนับจากการ login ครั้งนี้
+            ...(user.MustChangePassword && !user.PasswordChangeRequiredAt
+                ? { PasswordChangeRequiredAt: new Date() }
+                : {}),
+        },
+    });
 
     return {
         id: user.UserID.toString(),

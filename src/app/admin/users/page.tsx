@@ -41,6 +41,8 @@ interface User {
     RoleID: number;
     BranchID: number | null;
     IsActive: boolean;
+    LastLoginAt: string | null;
+    PasswordChangeDeadline: string | null;
     Role: { RoleCode: string; RoleName: string };
     Branch: { BranchID: number; BranchName: string } | null;
     LineLink: LineLink | null;
@@ -547,6 +549,7 @@ export default function AdminUsersPage() {
                                         <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">บทบาท (Role)</th>
                                         <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">สาขา</th>
                                         <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">สถานะ</th>
+                                        <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">เข้าสู่ระบบล่าสุด</th>
                                         <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">บัญชี LINE</th>
                                         <th className="px-6 py-3 text-right text-xs font-semibold text-gray-600 uppercase tracking-wider">จัดการ</th>
                                     </tr>
@@ -587,6 +590,16 @@ export default function AdminUsersPage() {
                                                         <span className="inline-flex items-center gap-1 text-xs font-medium text-red-700 bg-red-50 px-2 py-0.5 rounded-full border border-red-200">
                                                             <Ban className="w-3.5 h-3.5 text-red-600" /> ระงับ
                                                         </span>
+                                                    )}
+                                                </td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-600">
+                                                    {user.LastLoginAt
+                                                        ? new Date(user.LastLoginAt).toLocaleString('th-TH', { day: 'numeric', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit' })
+                                                        : <span className="text-gray-400">ยังไม่เคยเข้าสู่ระบบ</span>}
+                                                    {user.IsActive && user.PasswordChangeDeadline && (
+                                                        <div className="text-xs text-amber-600 mt-0.5">
+                                                            รอเปลี่ยนรหัสผ่าน ก่อน {new Date(user.PasswordChangeDeadline).toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: '2-digit' })}
+                                                        </div>
                                                     )}
                                                 </td>
                                                 <td className="px-6 py-4 whitespace-nowrap">

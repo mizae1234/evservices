@@ -50,6 +50,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             data: {
                 PasswordHash: hashedPassword,
                 MustChangePassword: true,
+                PasswordChangeRequiredAt: new Date(),
                 // ตัด session เดิมของผู้ใช้นี้ทุกอัน (token ที่ออกก่อนเวลานี้ใช้ไม่ได้อีก)
                 PasswordChangedAt: new Date(),
                 FailedLoginCount: 0,

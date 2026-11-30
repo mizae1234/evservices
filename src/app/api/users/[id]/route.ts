@@ -100,6 +100,10 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
                 RoleID: RoleID ? parseInt(RoleID) : existingUser.RoleID,
                 BranchID: BranchID !== undefined ? (BranchID ? parseInt(BranchID) : null) : existingUser.BranchID,
                 IsActive: IsActive !== undefined ? IsActive : existingUser.IsActive,
+                // เปิดใช้งานบัญชีที่ถูกระงับกลับมา: เริ่มนับเวลาบังคับเปลี่ยนรหัสใหม่ ไม่ให้ถูกระงับซ้ำทันที
+                ...(IsActive === true && !existingUser.IsActive && existingUser.MustChangePassword
+                    ? { PasswordChangeRequiredAt: new Date() }
+                    : {}),
             },
             include: {
                 Role: true,

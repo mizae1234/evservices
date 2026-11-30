@@ -7,6 +7,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import prisma from '@/lib/prisma';
 import { generateTempPassword, hashPassword } from '@/lib/temp-password';
+import { passwordChangeDeadline, suspendOverdueUsers } from '@/lib/password-expiry';
 
 // GET /api/users - Get all users
 export async function GET(request: NextRequest) {
@@ -55,6 +56,9 @@ export async function GET(request: NextRequest) {
             where.IsActive = isActive === 'true';
         }
 
+        // ระงับบัญชีที่เกินกำหนดเปลี่ยนรหัสผ่านก่อนแสดงรายการ (ไม่มี cron จึงตรวจตอนแอดมินเปิดหน้านี้)
+        await suspendOverdueUsers().catch((e) => console.error('suspendOverdueUsers failed:', e));
+
         const [users, total] = await Promise.all([
             prisma.cM_User.findMany({
                 where,
@@ -89,6 +93,11 @@ export async function GET(request: NextRequest) {
                 BranchID: u.BranchID,
                 IsActive: u.IsActive,
                 CreateDate: u.CreateDate,
+                LastLoginAt: u.LastLoginAt,
+                MustChangePassword: u.MustChangePassword,
+                PasswordChangeDeadline: u.MustChangePassword && u.PasswordChangeRequiredAt
+                    ? passwordChangeDeadline(u.PasswordChangeRequiredAt)
+                    : null,
                 Role: {
                     RoleCode: u.Role.RoleCode,
                     RoleName: u.Role.RoleName,
@@ -170,6 +179,7 @@ export async function POST(request: NextRequest) {
                 BranchID: BranchID ? parseInt(BranchID) : null,
                 PasswordHash: hashedPassword,
                 MustChangePassword: true,
+                PasswordChangeRequiredAt: new Date(),
                 IsActive: true,
             },
             include: {

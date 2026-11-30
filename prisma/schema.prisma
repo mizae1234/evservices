@@ -29,6 +29,8 @@ model CM_User {
   PasswordChangedAt  DateTime?
   FailedLoginCount   Int            @default(0)
   LockedUntil        DateTime?
+  LastLoginAt        DateTime?
+  PasswordChangeRequiredAt DateTime?
   FullName      String              @db.NVarChar(100)
   Phone         String?             @db.NVarChar(20)
   RoleID        Int
