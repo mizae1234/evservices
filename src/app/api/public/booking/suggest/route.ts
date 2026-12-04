@@ -5,7 +5,7 @@ import { getClientIp, rateLimit } from '@/lib/rate-limit';
 import { getBangkokDateString } from '@/lib/utils';
 import { addDaysToDateString, computeMileageWindow, MAX_BOOKING_HORIZON_DAYS } from '@/lib/mileage-rule';
 import { minutesToTime, suggestSlots } from '@/lib/slot-suggest';
-import { SelfBookingError, buildDaySchedules, resolveService } from '@/lib/self-booking';
+import { SelfBookingError, assertNextMileage, assertServiceAllowedAtBranch, buildDaySchedules, resolveService } from '@/lib/self-booking';
 
 export const dynamic = 'force-dynamic';
 
@@ -24,6 +24,7 @@ export async function POST(request: NextRequest) {
         }
 
         const service = await resolveService(serviceTypeId, mileageId, typeof body?.carModel === 'string' ? body.carModel : null);
+        await assertServiceAllowedAtBranch(branchId, service.serviceType.Code);
 
         let horizon = MAX_BOOKING_HORIZON_DAYS;
         let window = null;
@@ -31,9 +32,10 @@ export async function POST(request: NextRequest) {
             if (!Number.isFinite(currentMileage) || currentMileage < 0 || currentMileage > 999_999) {
                 return NextResponse.json({ success: false, error: 'กรุณากรอกเลขไมล์ปัจจุบันให้ถูกต้อง' }, { status: 400 });
             }
+            await assertNextMileage(serviceTypeId, typeof body?.carModel === 'string' ? body.carModel : null, mileageId, currentMileage);
             window = computeMileageWindow(currentMileage, service.targetMileage);
             if (window.exceeded) {
-                return NextResponse.json({ success: false, error: 'เลขไมล์ปัจจุบันถึงหรือเกินระยะเช็คที่เลือกแล้ว กรุณาเลือกระยะเช็คถัดไป' }, { status: 400 });
+                return NextResponse.json({ success: false, error: 'เลขไมล์ปัจจุบันถึงหรือเกินรอบเช็คระยะที่เลือกแล้ว กรุณาเลือกรอบเช็คระยะถัดไป' }, { status: 400 });
             }
             horizon = window.maxDays;
         }

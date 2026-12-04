@@ -497,6 +497,7 @@ export async function PUT(
                     ...common,
                     event: 'RESCHEDULED',
                     reason: RescheduleReason || null,
+                    previousSchedule: { date: booking.BookingDate.toISOString().slice(0, 10), startTime: booking.StartTime, endTime: booking.EndTime },
                     extraRows: [{
                         label: 'นัดเดิม',
                         value: `${formatThaiBookingDate(booking.BookingDate)} ${booking.StartTime}-${booking.EndTime} น.`,

@@ -166,6 +166,23 @@ function pickRate(rates: RateRow[], modelIds: number[]): RateRow | null {
     return own ?? rates.find((r) => r.CarModelID == null) ?? rates[0];
 }
 
+/** สาขาที่รับจองออนไลน์ได้เฉพาะบางบริการ (key = BranchCode) · ไม่อยู่ในรายการ = รับทุกบริการ */
+const BRANCH_ALLOWED_SERVICES: Record<string, string[]> = {
+    BR011: ['MILEAGE_CHECK'], // Intelligent Service ลาดพร้าว 87: เช็คระยะ (+เปลี่ยนยาง) เท่านั้น
+};
+
+export function allowedServiceCodes(branchCode: string): string[] | null {
+    return BRANCH_ALLOWED_SERVICES[branchCode] ?? null;
+}
+
+export async function assertServiceAllowedAtBranch(branchId: number, serviceCode: string) {
+    const branch = await prisma.cM_MsServiceBranch.findUnique({ where: { BranchID: branchId }, select: { BranchCode: true, BranchName: true } });
+    const allowed = branch ? allowedServiceCodes(branch.BranchCode) : null;
+    if (branch && allowed && !allowed.includes(serviceCode)) {
+        throw new SelfBookingError(`สาขา${branch.BranchName.replace(/^สาขา/, '')}ไม่รองรับบริการนี้ กรุณาเลือกบริการอื่นหรือโทรติดต่อสาขาโดยตรง`);
+    }
+}
+
 export async function resolveService(serviceTypeId: number, mileageId: number | null, carModel: string | null) {
     const serviceType = await prisma.cM_ServiceType.findFirst({
         where: { ServiceTypeID: serviceTypeId, IsActive: true },
@@ -181,9 +198,9 @@ export async function resolveService(serviceTypeId: number, mileageId: number | 
         },
         select: { MileageID: true, DurationMinutes: true, CarModelID: true, Mileage: { select: { Value: true, Label: true } } },
     });
-    if (serviceType.RequiresMileage && mileageId == null) throw new SelfBookingError('กรุณาเลือกระยะเช็ค');
+    if (serviceType.RequiresMileage && mileageId == null) throw new SelfBookingError('กรุณาเลือกรอบเช็คระยะ');
     const rate = pickRate(rates, await matchCarModelIds(carModel));
-    if (serviceType.RequiresMileage && !rate) throw new SelfBookingError('ไม่พบข้อมูลระยะเช็คที่เลือก');
+    if (serviceType.RequiresMileage && !rate) throw new SelfBookingError('ไม่พบข้อมูลรอบเช็คระยะที่เลือก');
     // ไม่ต้องใช้ไมล์ & ไม่มี flat rate → 120 นาที (ตามหน้า bay-booking ของพนักงาน)
     const duration = rate && rate.DurationMinutes > 0 ? rate.DurationMinutes : 120;
     return {
@@ -191,6 +208,56 @@ export async function resolveService(serviceTypeId: number, mileageId: number | 
         duration,
         targetMileage: serviceType.RequiresMileage ? rate!.Mileage?.Value ?? null : null,
     };
+}
+
+/** รุ่นรถที่ให้ลูกค้าเลือก (กรณีค้นไม่พบ): "ยี่ห้อ ชื่อรุ่น" แบบเดียวกับหน้าจองของพนักงาน */
+export async function listCarModelLabels(): Promise<string[]> {
+    const models = await prisma.cM_MsCarModel.findMany({ where: { IsActive: true }, orderBy: [{ Brand: 'asc' }, { ModelName: 'asc' }], select: { Brand: true, ModelName: true } });
+    return models.map((m) => (m.Brand ? `${m.Brand} ${m.ModelName}` : m.ModelName));
+}
+
+export interface MileageOption { mileageId: number; value: number; label: string; duration: number }
+
+/**
+ * ระยะเช็คต่อประเภทบริการ (แบบเดียวกับหน้าเช็คอิน): มีเรทของรุ่นรถนั้น → ใช้ของรุ่นนั้น, ไม่มี → ใช้เรทรุ่นกลาง,
+ * ไม่รู้รุ่น/ไม่มีทั้งสองแบบ → ทุกระยะ
+ */
+export async function buildMileageOptions(carModel: string | null): Promise<Record<number, MileageOption[]>> {
+    const [rates, ids] = await Promise.all([
+        prisma.cM_FlatRate.findMany({
+            where: { IsActive: true, MileageID: { not: null } },
+            select: { ServiceTypeID: true, DurationMinutes: true, CarModelID: true, Mileage: { select: { MileageID: true, Value: true, Label: true } } },
+        }),
+        matchCarModelIds(carModel),
+    ]);
+    const modelIds = new Set(ids);
+    const out: Record<number, MileageOption[]> = {};
+    const byService = new Map<number, typeof rates>();
+    for (const r of rates) if (r.Mileage) byService.set(r.ServiceTypeID, [...(byService.get(r.ServiceTypeID) ?? []), r]);
+    for (const [serviceTypeId, list] of byService) {
+        const own = modelIds.size ? list.filter((r) => r.CarModelID != null && modelIds.has(r.CarModelID)) : [];
+        const generic = list.filter((r) => r.CarModelID == null);
+        const chosen = own.length ? own : generic.length ? generic : list;
+        const seen = new Set<number>();
+        out[serviceTypeId] = chosen
+            .filter((r) => !seen.has(r.Mileage!.MileageID) && !!seen.add(r.Mileage!.MileageID))
+            .map((r) => ({ mileageId: r.Mileage!.MileageID, value: r.Mileage!.Value, label: r.Mileage!.Label, duration: r.DurationMinutes }))
+            .sort((x, y) => x.value - y.value);
+    }
+    return out;
+}
+
+/** ระยะเช็คที่ลูกค้าเลือกได้ = ระยะที่น้อยที่สุดที่มากกว่าเลขไมล์ปัจจุบัน (เช่น 19,000 → 20,000) */
+export function nextMileageOption(options: MileageOption[], currentMileage: number): MileageOption | null {
+    return options.filter((o) => o.value > currentMileage).sort((a, b) => a.value - b.value)[0] ?? null;
+}
+
+/** ฝั่ง server: ระยะเช็คที่ส่งมาต้องเป็นระยะถัดไปของเลขไมล์ปัจจุบันเท่านั้น */
+export async function assertNextMileage(serviceTypeId: number, carModel: string | null, mileageId: number | null, currentMileage: number) {
+    const options = (await buildMileageOptions(carModel))[serviceTypeId] ?? [];
+    const next = nextMileageOption(options, currentMileage);
+    if (!next) throw new SelfBookingError('ไม่มีรอบเช็คระยะที่ตรงกับเลขไมล์ของคุณ กรุณาติดต่อเจ้าหน้าที่สาขาโดยตรง');
+    if (mileageId !== next.mileageId) throw new SelfBookingError(`เลขไมล์ปัจจุบันของคุณเข้าเกณฑ์รอบเช็คระยะ ${next.label} เท่านั้น กรุณาเลือกใหม่`);
 }
 
 /**
@@ -235,7 +302,7 @@ export async function rollbackIfConflict(booking: { BookingID: number; BayID: nu
     await prisma.cM_Booking.delete({ where: { BookingID: booking.BookingID } }).catch(async () => {
         await prisma.cM_Booking.update({ where: { BookingID: booking.BookingID }, data: { Status: 2 } }); // ลบไม่ได้ → ยกเลิกแทน
     });
-    if (slotTaken) throw new SelfBookingError('ช่วงเวลานี้ไม่ว่างแล้ว กรุณาเลือกเวลาใหม่', 409, 'SLOT_TAKEN');
+    if (slotTaken) throw new SelfBookingError('ไม่สามารถดำเนินการจองได้ เนื่องจากช่วงเวลานี้เต็มแล้ว กรุณาเลือกเวลาใหม่', 409, 'SLOT_TAKEN');
     throw new SelfBookingError('รถทะเบียนนี้มีการจองที่ยังไม่เสร็จสิ้น กรุณายกเลิกการจองเดิมก่อนจองใหม่', 409, 'ACTIVE_BOOKING');
 }
 
@@ -282,6 +349,7 @@ export interface BookingView {
     endTime: string;
     branchName: string;
     serviceName: string | null;
+    note: string | null;
     carRegister: string;
     canCancel: boolean;
     /** เลยเวลานัดหมายแล้วโดยยังไม่ได้เข้ารับบริการ */
@@ -297,7 +365,7 @@ const STATUS_LABEL: Record<number, string> = { 0: 'รอสาขาอนุ�
 
 export function toBookingView(b: {
     BookingNo: string; Status: number; BookingDate: Date; StartTime: string; EndTime: string; CarRegister: string;
-    Branch?: { BranchName: string } | null; ServiceType?: { Name: string } | null;
+    Branch?: { BranchName: string } | null; ServiceType?: { Name: string } | null; ClaimDetail?: string | null;
 }): BookingView {
     const open = b.Status === 0 || b.Status === 1;
     const expired = open && isPastEnd(b.BookingDate, b.EndTime);
@@ -312,6 +380,7 @@ export function toBookingView(b: {
         branchName: b.Branch?.BranchName ?? '',
         serviceName: b.ServiceType?.Name ?? null,
         carRegister: b.CarRegister,
+        note: b.ClaimDetail?.trim() || null,
         canCancel: open && !expired,
         expired,
         started,

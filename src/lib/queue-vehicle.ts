@@ -60,14 +60,4 @@ export async function lookupVehicle(plate: string): Promise<VehicleInfo | null> 
     return (await lookupVehicleDetailed(plate)).vehicle;
 }
 
-/** แสดงชื่อจริงเต็ม ส่วนนามสกุลแทนด้วย *** (เช่น "วิภา รักษ์โลก" -> "วิภา ***") */
-export function maskName(name: string | null | undefined): string {
-    const parts = (name ?? '').trim().split(/\s+/).filter(Boolean);
-    if (parts.length === 0) return '';
-    return parts.length === 1 ? parts[0] : `${parts[0]} ***`;
-}
-
-export function maskPhone(phone: string | null | undefined): string {
-    const p = (phone ?? '').replace(/\D/g, '');
-    return p.length >= 4 ? `•••-•••-${p.slice(-4)}` : '';
-}
+export { maskName, maskPhone } from '@/lib/mask';

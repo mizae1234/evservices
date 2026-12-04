@@ -5,17 +5,18 @@
 export const dynamic = 'force-dynamic';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, CalendarClock, CheckCircle2, ChevronLeft, Clock, Loader2, MapPin, Phone, Search, Sparkles, User, XCircle } from 'lucide-react';
+import { AlertCircle, CalendarClock, Car, CheckCircle2, ChevronLeft, Clock, Loader2, MapPin, Phone, Search, ShieldCheck, Sparkles, User, XCircle } from 'lucide-react';
 import { computeMileageWindow } from '@/lib/mileage-rule';
 import { getPlateWarnings } from '@/lib/plate-warning';
+import { maskName, maskPhoneKeepPrefix } from '@/lib/mask';
 
-interface Branch { BranchID: number; BranchName: string; Address: string | null; Phone: string | null }
+interface Branch { BranchID: number; BranchCode: string; BranchName: string; Address: string | null; Phone: string | null; allowedServiceCodes: string[] | null }
 interface ServiceType { ServiceTypeID: number; Code: string; Name: string; RequiresMileage: boolean }
 interface MileageOpt { mileageId: number; value: number; label: string; duration: number }
-interface Options { branches: Branch[]; serviceTypes: ServiceType[]; mileageOptions: Record<number, MileageOpt[]> }
+interface Options { branches: Branch[]; serviceTypes: ServiceType[]; mileageOptions: Record<number, MileageOpt[]>; carModels: string[] }
 interface BookingView {
     bookingNo: string; status: number; statusLabel: string; date: string; startTime: string; endTime: string;
-    branchName: string; serviceName: string | null; carRegister: string; canCancel: boolean;
+    branchName: string; serviceName: string | null; note: string | null; carRegister: string; canCancel: boolean;
     expired: boolean; started: boolean; closed: boolean;
 }
 interface Availability { full: boolean; todayFull?: boolean; nextAvailableDate: string | null; horizonDays: number; lastBookableDate: string; forService?: boolean; limitedByMileage?: boolean }
@@ -27,6 +28,12 @@ interface Suggest {
 interface LookupData {
     carRegister: string; hasActiveBooking: boolean; verified?: boolean; bookingKey?: string; booking?: BookingView;
     vehicle: { found: boolean; registerNo?: string; carModel: string | null; customerNameMasked: string; hasName: boolean };
+}
+
+interface HandoffParams { b: string; d: string; e: string; s: string }
+interface HandoffData {
+    branchId: number; branchName: string; carRegister: string; customerNameMasked: string; hasName: boolean; phoneMasked: string; carModel: string; vehicleFound: boolean;
+    hasActiveBooking: boolean; verified?: boolean; bookingKey?: string; booking?: BookingView;
 }
 
 type Step = 'loading' | 'identify' | 'details' | 'slots' | 'status';
@@ -65,19 +72,33 @@ function Card({ children }: { children: React.ReactNode }) {
     return <div className="rounded-3xl border border-emerald-100 bg-white p-5 shadow-sm">{children}</div>;
 }
 
-function Row({ label, value }: { label: string; value: string }) {
-    return (
-        <div className="flex justify-between gap-3">
-            <dt className="text-gray-500">{label}</dt>
-            <dd className="text-right font-medium text-gray-900">{value}</dd>
-        </div>
-    );
-}
-
 function ErrorBox({ message }: { message: string }) {
     return (
         <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-700">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" /> <span>{message}</span>
+        </div>
+    );
+}
+
+/** ข้อมูลผู้จอง: ชื่อ/เบอร์แสดงแบบปกปิดเพื่อความปลอดภัย */
+function CustomerInfoCard({ name, phone, plate, model, note }: { name?: string; phone?: string; plate: string; model?: string | null; note?: string }) {
+    const rows: { icon: React.ReactNode; label: string; value: string }[] = [];
+    if (name) rows.push({ icon: <User className="h-4 w-4" />, label: 'ชื่อ-นามสกุล', value: name });
+    if (phone) rows.push({ icon: <Phone className="h-4 w-4" />, label: 'เบอร์โทร', value: phone });
+    rows.push({ icon: <Car className="h-4 w-4" />, label: 'ทะเบียนรถ', value: plate });
+    if (model) rows.push({ icon: <Car className="h-4 w-4" />, label: 'รุ่นรถ', value: model });
+    return (
+        <div className="overflow-hidden rounded-2xl border border-emerald-200 bg-white shadow-sm">
+            <div className="flex items-center gap-2 bg-emerald-600 px-4 py-2 text-sm font-semibold text-white"><ShieldCheck className="h-4 w-4" />ข้อมูลผู้จอง</div>
+            <dl className="divide-y divide-emerald-100 px-4">
+                {rows.map((r) => (
+                    <div key={r.label} className="flex items-center justify-between gap-3 py-2.5">
+                        <dt className="flex items-center gap-2 text-sm text-gray-500"><span className="text-emerald-600">{r.icon}</span>{r.label}</dt>
+                        <dd className="text-right text-base font-semibold text-gray-900">{r.value}</dd>
+                    </div>
+                ))}
+            </dl>
+            {note && <p className="bg-emerald-50 px-4 py-2 text-xs text-gray-600">{note}</p>}
         </div>
     );
 }
@@ -113,6 +134,7 @@ function StatusCard({ booking, onCancel, cancelling, onNew }: { booking: Booking
                     <div className="flex justify-between"><dt className="text-gray-500">เวลา</dt><dd className="font-semibold text-gray-900">{booking.startTime} - {booking.endTime} น.</dd></div>
                     <div className="flex justify-between"><dt className="text-gray-500">สาขา</dt><dd className="text-right font-semibold text-gray-900">{booking.branchName}</dd></div>
                     {booking.serviceName && <div className="flex justify-between"><dt className="text-gray-500">บริการ</dt><dd className="text-right font-semibold text-gray-900">{booking.serviceName}</dd></div>}
+                    {booking.note && <div className="flex justify-between gap-3"><dt className="shrink-0 text-gray-500">หมายเหตุ</dt><dd className="break-words text-right font-semibold text-gray-900">{booking.note}</dd></div>}
                 </dl>
             </Card>
             {booking.canCancel && (
@@ -141,10 +163,14 @@ export default function SelfBookingPage() {
     const [carModel, setCarModel] = useState('');
     const [branchId, setBranchId] = useState<number | ''>('');
     const [serviceTypeId, setServiceTypeId] = useState<number | ''>('');
-    const [mileageId, setMileageId] = useState<number | ''>('');
-    const [currentMileage, setCurrentMileage] = useState('');
+        const [currentMileage, setCurrentMileage] = useState('');
+    const [note, setNote] = useState('');
+    // เข้ามาจากปุ่มจองใน LINE OA: ล็อกสาขา + ข้อมูลลูกค้ามาจากลิงก์ลงลายเซ็น
+    const [handoff, setHandoff] = useState<HandoffParams | null>(null);
+    const [handoffBranchName, setHandoffBranchName] = useState('');
+    const [handoffPhoneMasked, setHandoffPhoneMasked] = useState('');
     // slots
-    const [availState, setAvailState] = useState<{ key: string; data: Availability } | null>(null);
+    const [availState, setAvailState] = useState<{ branchId: number | ''; key: string; data: Availability } | null>(null);
     const [suggest, setSuggest] = useState<Suggest | null>(null);
     const [selected, setSelected] = useState<Slot | null>(null);
     // status
@@ -157,6 +183,21 @@ export default function SelfBookingPage() {
     const serviceType = options?.serviceTypes.find((s) => s.ServiceTypeID === serviceTypeId);
     const mileageOpts = useMemo(() => (serviceTypeId ? options?.mileageOptions[serviceTypeId] ?? [] : []), [options, serviceTypeId]);
     const mileageNum = Math.trunc(Number(currentMileage));
+    // รอบเช็คระยะที่เลือกได้ = ระยะที่น้อยที่สุดที่มากกว่าเลขไมล์ปัจจุบัน (เช่น 19,000 → 20,000) เลือกให้อัตโนมัติ
+    const nextMileageOpt = useMemo(
+        () => (mileageNum > 0 ? mileageOpts.filter((m) => m.value > mileageNum).sort((a, b) => a.value - b.value)[0] ?? null : null),
+        [mileageOpts, mileageNum],
+    );
+    const mileageId: number | '' = serviceType?.RequiresMileage && nextMileageOpt ? nextMileageOpt.mileageId : '';
+    const noMileageOption = !!serviceType?.RequiresMileage && mileageNum > 0 && !nextMileageOpt;
+    const branchInfo = options?.branches.find((b) => b.BranchID === branchId);
+    // บางสาขารับเฉพาะบางบริการ (เช่น ลาดพร้าว 87 เช็คระยะเท่านั้น)
+    const availableServices = (options?.serviceTypes ?? []).filter((s) => !branchInfo?.allowedServiceCodes || branchInfo.allowedServiceCodes.includes(s.Code));
+    const branchPhone = branchInfo?.Phone ?? null;
+    const branchLabel = branchInfo?.BranchName ?? handoffBranchName;
+    const maxMileageOpt = mileageOpts.length ? mileageOpts[mileageOpts.length - 1] : null;
+    // เช็คระยะอย่างเดียวไม่ต้องระบุรายละเอียด; เช็คระยะ+ซ่อม / ซ่อมทั่วไป ต้องกรอก
+    const noteRequired = !!serviceType && serviceType.Code !== 'MILEAGE_CHECK';
     const selectedMileage = mileageOpts.find((m) => m.mileageId === mileageId);
     const mileageWindow = serviceType?.RequiresMileage && selectedMileage && mileageNum > 0 ? computeMileageWindow(mileageNum, selectedMileage.value) : null;
 
@@ -167,17 +208,54 @@ export default function SelfBookingPage() {
         try { localStorage.setItem(KEY_STORAGE, key); } catch { /* ignore */ }
     }, []);
 
-    // โหลดตัวเลือก + กลับมาดูคิวเดิมถ้ามี key ใน localStorage
+    // โหลดตัวเลือก + (จาก LINE: อ่านลิงก์ลงลายเซ็น) + กลับมาดูคิวเดิมถ้ามี key ใน localStorage
     useEffect(() => {
         (async () => {
             const opt = await api<Options>('/api/public/booking/options');
             if (!opt.ok || !opt.data) { setError(opt.error || 'โหลดข้อมูลไม่สำเร็จ'); setStep('identify'); return; }
             setOptions(opt.data);
+
+            const sp = new URLSearchParams(window.location.search);
+            const hp: HandoffParams | null = sp.get('d') && sp.get('s') && sp.get('e') && sp.get('b')
+                ? { b: sp.get('b')!, d: sp.get('d')!, e: sp.get('e')!, s: sp.get('s')! } : null;
+            if (hp) {
+                window.history.replaceState(null, '', window.location.pathname); // ไม่ทิ้งข้อมูลส่วนตัวไว้ใน URL
+                const h = await api<HandoffData>('/api/public/booking/handoff', post(hp));
+                if (!h.ok || !h.data) { setError(h.error || 'ลิงก์ไม่ถูกต้อง กรุณากดจองจาก LINE อีกครั้ง'); setStep('identify'); return; }
+                const d = h.data;
+                if (d.hasActiveBooking) {
+                    if (d.verified && d.bookingKey && d.booking) { showStatus(d.bookingKey, d.booking); return; }
+                    setError('รถคันนี้มีการจองอยู่แล้ว กรุณาติดต่อสาขา หรือกรอกเบอร์ที่ใช้จองเพื่อดูสถานะ');
+                    setStep('identify');
+                    return;
+                }
+                const withModel = await api<Options>(`/api/public/booking/options?carModel=${encodeURIComponent(d.carModel)}`);
+                if (withModel.ok && withModel.data) setOptions(withModel.data);
+                setHandoff(hp);
+                setHandoffBranchName(d.branchName);
+                setHandoffPhoneMasked(d.phoneMasked);
+                setPlate(d.carRegister); setCarModel(d.carModel);
+                setBranchId(d.branchId);
+                setLookup({
+                    carRegister: d.carRegister, hasActiveBooking: false,
+                    vehicle: { found: d.vehicleFound, registerNo: d.carRegister, carModel: d.carModel || null, customerNameMasked: d.customerNameMasked, hasName: d.hasName },
+                });
+                setStep(d.vehicleFound ? 'details' : 'identify');
+                return;
+            }
+
             let saved: string | null = null;
             try { saved = localStorage.getItem(KEY_STORAGE); } catch { /* ignore */ }
             if (saved) {
                 const st = await api<{ booking: BookingView }>(`/api/public/booking/${encodeURIComponent(saved)}`);
                 if (st.ok && st.data && (st.data.booking.canCancel || st.data.booking.expired)) { showStatus(saved, st.data.booking); return; }
+            }
+            // ลิงก์จากการ์ดสาขาที่ไม่มีข้อมูลลูกค้า (ไม่ได้ผูก LINE): เลือกสาขาให้ แล้วเริ่มที่หน้าค้นทะเบียนปกติ
+            const bc = sp.get('b');
+            if (bc) {
+                window.history.replaceState(null, '', window.location.pathname);
+                const br = opt.data.branches.find((x) => x.BranchCode.toLowerCase() === bc.trim().toLowerCase());
+                if (br) setBranchId(br.BranchID);
             }
             setStep('identify');
         })();
@@ -199,7 +277,7 @@ export default function SelfBookingPage() {
         return () => { if (pollRef.current) clearInterval(pollRef.current); };
     }, [step, bookingKey, booking?.closed]);
 
-    // เตือนล่วงหน้าเมื่อสาขาที่เลือกไม่มีที่นัดหมายว่าง: เช็คใหม่ทุกครั้งที่เปลี่ยนสาขา/บริการ/ระยะเช็ค/เลขไมล์
+    // เตือนล่วงหน้าเมื่อสาขาที่เลือกไม่มีที่นัดหมายว่าง: เช็คใหม่ทุกครั้งที่เปลี่ยนสาขา/บริการ/รอบเช็คระยะ/เลขไมล์
     // (เลือกบริการแล้วใช้เวลางานจริง + วันสูงสุดตามเลขไมล์ ก่อนหน้านั้นดูแบบกว้างๆ)
     const needMileage = !!serviceType?.RequiresMileage;
     const availReady = !serviceTypeId || !needMileage || (!!mileageId && mileageNum > 0 && !mileageWindow?.exceeded);
@@ -213,16 +291,18 @@ export default function SelfBookingPage() {
         }
         return q.toString();
     })();
-    // ผลเช็คเก่าของเงื่อนไขอื่นไม่แสดง (ผูกกับ availKey ปัจจุบันเท่านั้น)
-    const avail = availState && availState.key === availKey ? availState.data : null;
+    // แสดงผลล่าสุดของสาขาที่เลือกไว้ตลอด (ไม่หายตอนกรอก/เปลี่ยนช่องอื่นระหว่างรอเช็คใหม่) เปลี่ยนสาขาแล้วจึงล้างผลเก่า
+    // ยังไม่ได้เลือกบริการ/กรอกเลขไมล์ → เช็คระดับสาขา (availKey ว่าง) เพื่อให้คำเตือนคิวเต็มยังเห็นอยู่
+    const fetchKey = availKey || (branchId ? `branchId=${branchId}` : '');
+    const avail = availState && availState.branchId === branchId ? availState.data : null;
     useEffect(() => {
-        if (!availKey) return;
+        if (!fetchKey || !branchId) return;
         let cancelled = false;
         const t = setTimeout(() => {
-            api<Availability>(`/api/public/booking/availability?${availKey}`).then((r) => { if (!cancelled && r.ok && r.data) setAvailState({ key: availKey, data: r.data }); });
+            api<Availability>(`/api/public/booking/availability?${fetchKey}`).then((r) => { if (!cancelled && r.ok && r.data) setAvailState({ branchId, key: fetchKey, data: r.data }); });
         }, 400); // รอให้พิมพ์เลขไมล์เสร็จก่อน
         return () => { cancelled = true; clearTimeout(t); };
-    }, [availKey]);
+    }, [fetchKey, branchId]);
 
     const plateWarnings = getPlateWarnings(plate);
 
@@ -242,11 +322,10 @@ export default function SelfBookingPage() {
 
     const goDetails = async () => {
         setError(''); setBusy(true);
-        // ตัวเลือกระยะเช็คขึ้นกับรุ่นรถ: โหลดใหม่ตามรุ่นที่พบ/ที่กรอก
+        // ตัวเลือกรอบเช็คระยะขึ้นกับรุ่นรถ: โหลดใหม่ตามรุ่นที่พบ/ที่กรอก
         const opt = await api<Options>(`/api/public/booking/options?carModel=${encodeURIComponent(carModel)}`);
         setBusy(false);
         if (opt.ok && opt.data) setOptions(opt.data);
-        setMileageId('');
         setStep('details');
     };
 
@@ -267,7 +346,8 @@ export default function SelfBookingPage() {
         const r = await api<{ bookingKey: string; booking: BookingView }>('/api/public/booking', post({
             carRegister: plate, phone, customerName: name, carModel, branchId, serviceTypeId,
             mileageId: serviceType?.RequiresMileage ? mileageId : null, currentMileage: mileageNum,
-            bayId: selected.bayId, date: selected.date, startTime: selected.startTime,
+            bayId: selected.bayId, date: selected.date, startTime: selected.startTime, note: note.trim(),
+            ...(handoff ? { handoff } : {}),
         }));
         setBusy(false);
         if (!r.ok || !r.data) {
@@ -291,15 +371,15 @@ export default function SelfBookingPage() {
     const resetAll = () => {
         try { localStorage.removeItem(KEY_STORAGE); } catch { /* ignore */ }
         setStep('identify'); setPlate(''); setPhone(''); setName(''); setCarModel(''); setBooking(null); setBookingKey(null); setLookup(null); setSuggest(null); setSelected(null);
-        setError(''); setNotice(''); setServiceTypeId(''); setMileageId(''); setCurrentMileage('');
+        setError(''); setNotice(''); setServiceTypeId(''); setCurrentMileage(''); setNote(''); setHandoff(null); setBranchId('');
     };
 
     const identifyReady =
-        !!lookup && !lookup.hasActiveBooking && phone.length === 10 &&
+        !!lookup && !lookup.hasActiveBooking && (!!handoff || phone.length === 10) &&
         (lookup.vehicle.hasName || name.trim().length > 0) && (lookup.vehicle.found || carModel.trim().length > 0);
 
     const detailsReady =
-        !!branchId && !avail?.full && !!serviceTypeId &&
+        !!branchId && !avail?.full && !!serviceTypeId && mileageNum > 0 && (!noteRequired || note.trim().length > 0) &&
         (!serviceType?.RequiresMileage || (!!mileageId && mileageNum > 0 && !mileageWindow?.exceeded));
 
     return (
@@ -316,8 +396,9 @@ export default function SelfBookingPage() {
                 {step === 'identify' && (
                     <Card>
                         <div className="space-y-5">
+                            {!handoff && (
                             <form onSubmit={doLookup} className="space-y-3">
-                                <label htmlFor="plate" className="block text-sm font-medium text-emerald-900">ค้นหาทะเบียนรถ</label>
+                                <label htmlFor="plate" className="block text-sm font-medium text-emerald-900">ค้นหาทะเบียนรถ<span className="text-red-500"> *</span></label>
                                 <input id="plate" className={`${inputCls} text-center text-xl font-semibold tracking-wide`} placeholder="เช่น กข 1234" value={plate}
                                     onChange={(e) => { setPlate(e.target.value); if (lookup) { setLookup(null); setError(''); } }} autoComplete="off" autoCapitalize="characters" />
                                 {plateWarnings.length > 0 && (
@@ -340,6 +421,12 @@ export default function SelfBookingPage() {
                                     </button>
                                 )}
                             </form>
+                            )}
+                            {handoff && error && (
+                                <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+                                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />{error}
+                                </div>
+                            )}
 
                             {lookup?.hasActiveBooking && (
                                 <div className="space-y-3 rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
@@ -354,16 +441,16 @@ export default function SelfBookingPage() {
 
                             {lookup && !lookup.hasActiveBooking && (
                                 <>
-                                    {lookup.vehicle.found ? (
-                                        <div className="space-y-1 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4">
-                                            <p className="flex items-center gap-2 font-semibold text-emerald-800"><Sparkles className="h-5 w-5" />ข้อมูลลูกค้า</p>
-                                            <dl className="space-y-1.5 text-sm">
-                                                {lookup.vehicle.hasName && <Row label="ชื่อ-นามสกุล" value={lookup.vehicle.customerNameMasked} />}
-                                                <Row label="ทะเบียนรถ" value={lookup.vehicle.registerNo ?? lookup.carRegister} />
-                                                <Row label="รุ่นรถ" value={lookup.vehicle.carModel ?? '-'} />
-                                            </dl>
-                                            <p className="text-xs text-gray-500">{lookup.vehicle.hasName ? 'ระบบจะใช้ข้อมูลนี้ให้อัตโนมัติ ไม่ต้องกรอกซ้ำ' : 'ไม่พบชื่อผู้ใช้รถคันนี้ในระบบ กรุณากรอกชื่อของคุณด้านล่าง'}</p>
-                                        </div>
+                                    {lookup.vehicle.found || handoff ? (
+                                        <>
+                                            <CustomerInfoCard
+                                                name={lookup.vehicle.hasName ? lookup.vehicle.customerNameMasked : undefined}
+                                                phone={handoff ? handoffPhoneMasked : undefined}
+                                                plate={lookup.vehicle.registerNo ?? lookup.carRegister}
+                                                model={lookup.vehicle.carModel}
+                                                note={lookup.vehicle.hasName ? undefined : 'ไม่พบชื่อผู้ใช้รถคันนี้ในระบบ กรุณากรอกชื่อของคุณด้านล่าง'}
+                                            />
+                                        </>
                                     ) : (
                                         // ไม่พบ (หรือ EV7 เรียกไม่สำเร็จ): กรอกเองได้เสมอ ไม่แสดงข้อความเตือน
                                         <p className="flex items-center gap-2 text-sm font-medium text-emerald-800"><User className="h-4 w-4" />กรุณากรอกข้อมูลของคุณ</p>
@@ -378,19 +465,24 @@ export default function SelfBookingPage() {
                                     {!lookup.vehicle.found && (
                                         <div className="space-y-2">
                                             <label className="block text-sm font-medium text-emerald-900">รุ่นรถ <span className="text-red-500">*</span></label>
-                                            <input className={inputCls} placeholder="เช่น BYD Dolphin" maxLength={100} value={carModel} onChange={(e) => setCarModel(e.target.value)} />
+                                            <select className={inputCls} value={carModel} onChange={(e) => setCarModel(e.target.value)}>
+                                                <option value="">เลือกรุ่นรถ</option>
+                                                {(options?.carModels ?? []).map((m) => <option key={m} value={m}>{m}</option>)}
+                                            </select>
                                         </div>
                                     )}
 
+                                    {!handoff && (
                                     <div className="space-y-1.5">
                                         <label htmlFor="phone" className="flex items-center gap-2 text-sm font-medium text-emerald-900"><Phone className="h-4 w-4" />เบอร์โทรติดต่อ <span className="text-red-500">*</span></label>
                                         <input id="phone" className={inputCls} inputMode="numeric" maxLength={10} placeholder="เบอร์โทร 10 หลัก" value={phone} onChange={(e) => setPhone(e.target.value.replace(/\D/g, ''))} />
                                         <p className="text-xs text-gray-500">ใช้สำหรับยืนยัน/ติดต่อกลับเรื่องการจอง และดูสถานะการจองภายหลัง</p>
                                     </div>
+                                    )}
 
                                     <div className="space-y-2 pt-1">
                                         <button type="button" className={primaryBtn} disabled={!identifyReady} onClick={goDetails}>ถัดไป</button>
-                                        <button type="button" onClick={() => { setLookup(null); setError(''); }} className="inline-flex w-full items-center justify-center gap-1 text-sm text-gray-500 hover:text-emerald-700">
+                                        <button type="button" onClick={() => { if (handoff) { setHandoff(null); setPhone(''); setName(''); } setLookup(null); setError(''); }} className="inline-flex w-full items-center justify-center gap-1 text-sm text-gray-500 hover:text-emerald-700">
                                             <ChevronLeft className="h-4 w-4" />แก้ไขทะเบียน
                                         </button>
                                     </div>
@@ -408,18 +500,33 @@ export default function SelfBookingPage() {
                 {step === 'details' && options && lookup && (
                     <Card>
                         <div className="space-y-4">
-                            <button className="inline-flex items-center gap-1 text-sm text-gray-500" onClick={() => { setStep('identify'); setError(''); }}><ChevronLeft className="h-4 w-4" /> ย้อนกลับ</button>
-                            <div className="rounded-xl bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
-                                <p className="font-semibold">ทะเบียน {lookup.carRegister}</p>
-                                <p>{[carModel, lookup.vehicle.hasName ? lookup.vehicle.customerNameMasked : name].filter(Boolean).join(' · ')} · โทร {phone}</p>
-                            </div>
+                            <button className="inline-flex items-center gap-1 text-sm text-gray-500" onClick={() => {
+                                // มาจาก LINE: ออกจากโหมดลิงก์ลงลายเซ็น (ปลดล็อกสาขา/ข้อมูล) แล้วใช้ค้นทะเบียนปกติ — ทะเบียน/เบอร์เดิมยังอยู่ในช่อง
+                                setHandoff(null); setPhone(''); setName(''); setLookup(null); setStep('identify'); setError('');
+                            }}><ChevronLeft className="h-4 w-4" /> ย้อนกลับ</button>
+                            <CustomerInfoCard
+                                name={lookup.vehicle.hasName ? lookup.vehicle.customerNameMasked : maskName(name)}
+                                phone={handoff ? handoffPhoneMasked : maskPhoneKeepPrefix(phone)}
+                                plate={lookup.carRegister}
+                                model={carModel}
+                            />
 
                             <label className="block">
-                                <span className="mb-1.5 flex items-center gap-1.5 text-sm font-medium text-gray-700"><MapPin className="h-4 w-4" /> สาขา (เฉพาะที่เปิดให้จอง)</span>
-                                <select className={inputCls} value={branchId} onChange={(e) => setBranchId(e.target.value ? Number(e.target.value) : '')}>
-                                    <option value="">เลือกสาขา</option>
-                                    {options.branches.map((b) => <option key={b.BranchID} value={b.BranchID}>{b.BranchName}</option>)}
-                                </select>
+                                <span className="mb-1.5 flex items-center gap-1.5 text-sm font-medium text-gray-700"><MapPin className="h-4 w-4" /> สาขา (เฉพาะที่เปิดให้จอง)<span className="text-red-500"> *</span></span>
+                                {handoff ? (
+                                    <div className={`${inputCls} bg-gray-50 font-medium`}>{handoffBranchName}</div>
+                                ) : (
+                                    <select className={inputCls} value={branchId} onChange={(e) => {
+                                        const next = e.target.value ? Number(e.target.value) : '';
+                                        setBranchId(next);
+                                        // บางสาขารับไม่ครบทุกบริการ: ถ้าบริการที่เลือกไว้ไม่รองรับ ให้เลือกใหม่
+                                        const allowed = options?.branches.find((b) => b.BranchID === next)?.allowedServiceCodes;
+                                        if (allowed && serviceType && !allowed.includes(serviceType.Code)) { setServiceTypeId(''); setCurrentMileage(''); setNote(''); }
+                                    }}>
+                                        <option value="">เลือกสาขา</option>
+                                        {options.branches.map((b) => <option key={b.BranchID} value={b.BranchID}>{b.BranchName}</option>)}
+                                    </select>
+                                )}
                                 {options.branches.length === 0 && <p className="mt-1 text-xs text-amber-600">ขณะนี้ยังไม่มีสาขาที่เปิดให้จองออนไลน์</p>}
                             </label>
                             {avail?.full && (
@@ -428,41 +535,54 @@ export default function SelfBookingPage() {
                                     <span>
                                         {avail.forService
                                             ? avail.limitedByMileage
-                                                ? `สาขานี้ไม่มีเวลาว่างสำหรับบริการนี้ภายในวันที่ ${formatThaiDate(avail.lastBookableDate)} (ช่วงที่รถยังไม่เกินระยะเช็คตามเลขไมล์ของคุณ) กรุณาเลือกสาขาอื่น หรือติดต่อสาขาโดยตรง`
-                                                : `สาขานี้ไม่มีเวลาว่างสำหรับบริการนี้ในช่วง ${avail.horizonDays} วันข้างหน้า กรุณาเลือกสาขาอื่น หรือติดต่อสาขาโดยตรง`
-                                            : `สาขานี้ที่นัดหมายเต็มในช่วง ${avail.horizonDays} วันข้างหน้า กรุณาเลือกสาขาอื่น หรือติดต่อสาขาโดยตรง`}
+                                                ? `ไม่สามารถดำเนินการจองได้ เนื่องจากคิวของสาขานี้ก่อนถึงรอบเช็คระยะ (ภายในวันที่ ${formatThaiDate(avail.lastBookableDate)}) เต็มแล้ว กรุณาเลือกสาขาอื่น`
+                                                : `ไม่สามารถดำเนินการจองได้ เนื่องจากคิวบริการนี้ของสาขานี้ในช่วง ${avail.horizonDays} วันข้างหน้าเต็มแล้ว กรุณาเลือกสาขาอื่น`
+                                            : `ไม่สามารถดำเนินการจองได้ เนื่องจากคิวของสาขานี้ในช่วง ${avail.horizonDays} วันข้างหน้าเต็มแล้ว กรุณาเลือกสาขาอื่น`}
                                     </span>
                                 </div>
                             )}
                             {avail && !avail.full && avail.todayFull && avail.nextAvailableDate && avail.nextAvailableDate > getTodayStr() && (
                                 <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2.5 text-sm text-amber-800">
                                     <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                                    <span>วันนี้ที่นัดหมายของสาขานี้เต็มแล้ว ที่ว่างเร็วสุดคือ {formatThaiDate(avail.nextAvailableDate)}</span>
+                                    <span>วันนี้คิวของสาขานี้เต็มแล้ว คิวว่างเร็วสุดคือ {formatThaiDate(avail.nextAvailableDate)}</span>
                                 </div>
                             )}
 
                             <label className="block">
-                                <span className="mb-1.5 block text-sm font-medium text-gray-700">ประเภทบริการ</span>
-                                <select className={inputCls} value={serviceTypeId} onChange={(e) => { setServiceTypeId(e.target.value ? Number(e.target.value) : ''); setMileageId(''); }}>
+                                <span className="mb-1.5 block text-sm font-medium text-gray-700">ประเภทบริการ<span className="text-red-500"> *</span></span>
+                                <select className={inputCls} value={serviceTypeId} onChange={(e) => setServiceTypeId(e.target.value ? Number(e.target.value) : '')}>
                                     <option value="">เลือกบริการ</option>
-                                    {options.serviceTypes.map((s) => <option key={s.ServiceTypeID} value={s.ServiceTypeID}>{s.Name}{s.Code === 'MILEAGE_CHECK' ? ' (ยืนยันทันที)' : ''}</option>)}
+                                    {availableServices.map((s) => <option key={s.ServiceTypeID} value={s.ServiceTypeID}>{s.Name} ({s.Code === 'MILEAGE_CHECK' ? 'อนุมัติทันที' : 'รอสาขาอนุมัติ'})</option>)}
                                 </select>
                             </label>
 
+                            {serviceType && (
+                                <label className="block">
+                                    <span className="mb-1.5 block text-sm font-medium text-gray-700">เลขไมล์ปัจจุบัน (กิโลเมตร)<span className="text-red-500"> *</span></span>
+                                    <input className={inputCls} inputMode="numeric" placeholder="ระบุเลขไมล์ปัจจุบันของรถยนต์" value={currentMileage} onChange={(e) => setCurrentMileage(e.target.value.replace(/\D/g, '').slice(0, 6))} />
+                                </label>
+                            )}
+
                             {serviceType?.RequiresMileage && (
                                 <>
-                                    <label className="block">
-                                        <span className="mb-1.5 block text-sm font-medium text-gray-700">เลขไมล์ปัจจุบัน (กิโลเมตร)</span>
-                                        <input className={inputCls} inputMode="numeric" placeholder="ระบุเลขไมล์ปัจจุบันของรถยนต์" value={currentMileage} onChange={(e) => setCurrentMileage(e.target.value.replace(/\D/g, '').slice(0, 6))} />
-                                    </label>
+                                    {noMileageOption && (
+                                        <p className="text-sm font-medium text-red-600">
+                                            {maxMileageOpt
+                                                ? `เลขไมล์ปัจจุบัน ${mileageNum.toLocaleString()} กม. เกินรอบเช็คระยะสูงสุดที่จองออนไลน์ได้ (${maxMileageOpt.value.toLocaleString()} กม.)`
+                                                : 'ไม่พบข้อมูลรอบเช็คระยะของรถรุ่นนี้สำหรับการจองออนไลน์'}
+                                            {' '}กรุณาโทรติดต่อเจ้าหน้าที่{branchLabel ? `สาขา${branchLabel.replace(/^สาขา/, '')}` : 'สาขา'}โดยตรง
+                                            {branchPhone && <> โทร <span className="whitespace-nowrap">{branchPhone}</span></>}
+                                        </p>
+                                    )}
                                     <div>
-                                        <span className="mb-1.5 block text-sm font-medium text-gray-700">ระยะเช็คที่ต้องการ</span>
+                                        <span className="mb-1.5 block text-sm font-medium text-gray-700">รอบเช็คระยะที่ต้องการ<span className="text-red-500"> *</span></span>
+                                        {mileageNum <= 0 && <p className="-mt-1 mb-1.5 text-xs text-gray-500">กรอกเลขไมล์ปัจจุบัน ระบบจะเลือกรอบเช็คระยะที่ตรงให้</p>}
                                         <div className="grid grid-cols-2 gap-2">
                                             {mileageOpts.map((m) => {
-                                                const disabled = mileageNum > 0 && m.value <= mileageNum;
                                                 const active = mileageId === m.mileageId;
+                                                const disabled = !active; // เลือกได้เฉพาะระยะถัดไปของเลขไมล์ที่กรอก
                                                 return (
-                                                    <button key={m.mileageId} type="button" disabled={disabled} onClick={() => setMileageId(m.mileageId)}
+                                                    <button key={m.mileageId} type="button" disabled={disabled}
                                                         className={`rounded-xl border px-3 py-2.5 text-sm font-medium transition ${active ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-emerald-200 bg-white text-gray-800'} ${disabled ? 'cursor-not-allowed opacity-40' : ''}`}>
                                                         {m.label}
                                                     </button>
@@ -475,13 +595,18 @@ export default function SelfBookingPage() {
                                             <Sparkles className="mt-0.5 h-4 w-4 shrink-0" />
                                             <span>
                                                 {mileageWindow.maxDays === 0
-                                                    ? `เหลืออีก ${mileageWindow.remainingKm.toLocaleString()} กม. ถึงระยะเช็ค ควรเข้าบริการวันนี้ เพื่อไม่ให้เกินระยะ`
-                                                    : `เหลืออีก ${mileageWindow.remainingKm.toLocaleString()} กม. ควรจองภายใน ${mileageWindow.maxDays} วัน เพื่อไม่ให้เกินระยะเช็ค`}
+                                                    ? `อีก ${mileageWindow.remainingKm.toLocaleString()} กม. ถึงรอบเช็คระยะ ควรเข้าบริการวันนี้ (หากเกินรอบเช็ค ลูกค้ารับผิดชอบค่าใช้จ่ายเอง)`
+                                                    : `อีก ${mileageWindow.remainingKm.toLocaleString()} กม. ถึงรอบเช็คระยะ จองคิวภายใน ${mileageWindow.maxDays} วัน (หากเกินรอบเช็ค ลูกค้ารับผิดชอบค่าใช้จ่ายเอง)`}
                                             </span>
                                         </div>
                                     )}
                                 </>
                             )}
+
+                            <label className="block">
+                                <span className="mb-1.5 block text-sm font-medium text-gray-700">{noteRequired ? 'หมายเหตุอาการที่ต้องการเข้าซ่อม' : 'หมายเหตุ (ถ้ามี)'}{noteRequired && <span className="text-red-500"> *</span>}</span>
+                                <textarea className={`${inputCls} min-h-[84px] resize-none`} maxLength={300} placeholder={noteRequired ? 'กรุณาระบุอาการที่พบ...' : 'รายละเอียดเพิ่มเติม...'} value={note} onChange={(e) => setNote(e.target.value)} />
+                            </label>
 
                             {error && <ErrorBox message={error} />}
                             <button className={primaryBtn} disabled={busy || !detailsReady} onClick={doSuggest}>
@@ -502,12 +627,12 @@ export default function SelfBookingPage() {
                             {suggest.mileage?.urgent && (
                                 <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm text-amber-800">
                                     <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                                    <span>เลขไมล์ใกล้ถึงระยะเช็ค ระบบจึงแสดงเฉพาะวันที่จองได้ไม่เกิน {formatThaiDate(suggest.mileage.lastBookableDate)}</span>
+                                    <span>เลขไมล์ใกล้ถึงรอบเช็คระยะ ระบบจึงแสดงเฉพาะวันที่จองได้ไม่เกิน {formatThaiDate(suggest.mileage.lastBookableDate)}</span>
                                 </div>
                             )}
                             {suggest.slots.length === 0 ? (
                                 <div className="space-y-3">
-                                    <ErrorBox message="ไม่มีเวลาว่างในช่วงที่รถยังไม่เกินระยะเช็ค กรุณาติดต่อสาขาโดยตรง หรือเลือกสาขาอื่น" />
+                                    <ErrorBox message="ไม่สามารถดำเนินการจองได้ เนื่องจากคิวของสาขานี้ก่อนถึงรอบเช็คระยะเต็มแล้ว กรุณาเลือกสาขาอื่น" />
                                     <button className={ghostBtn} onClick={() => setStep('details')}>เปลี่ยนสาขา/ข้อมูล</button>
                                 </div>
                             ) : (

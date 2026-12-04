@@ -11,6 +11,7 @@
 //   - ผู้ที่กด action เอง  : ได้รับด้วย — ทุกคนที่อยู่ในขอบเขตต้องเห็นความเคลื่อนไหวชุดเดียวกัน
 
 import prisma from '@/lib/prisma';
+import { notifyDriverBookingEvent } from '@/lib/driver-notify';
 import { getAllowedBookingType, isCSRole } from '@/lib/permissions';
 import {
     bookingFlexMessage,
@@ -261,6 +262,8 @@ export interface NotifyBookingEventParams {
     reason?: string | null;
     /** บรรทัดรายละเอียดเพิ่มเติมเฉพาะ event เช่น "จาก 14 ก.ย. → 20 ก.ย." */
     extraRows?: BookingFlexRow[];
+    /** นัดเดิมก่อนเลื่อน (ส่งให้คนขับ) */
+    previousSchedule?: { date: string; startTime: string; endTime: string } | null;
     /** ข้อความท้ายการ์ด */
     footerNote?: string | null;
     /** ชื่อช่องซ่อม */
@@ -294,6 +297,17 @@ export async function notifyBookingEvent(params: NotifyBookingEventParams): Prom
             });
             branchName = branch?.BranchName || '';
         }
+
+        // แจ้งคนขับผ่าน LINE OA ของ ev7notify (เฉพาะคิวที่ลูกค้าจองเอง) — ไม่รอผล
+        // (ข้อมูลภายในอย่าง CS_STATUS/UPDATED/DURATION_CHANGED ไม่ส่งให้คนขับ — ดู EVENT_BY_BOOKING_EVENT)
+        void notifyDriverBookingEvent({
+            bookingEvent: event,
+            booking,
+            branchName: branchName || null,
+            serviceName: serviceTypeName ?? null,
+            reason: params.reason ?? null,
+            previous: params.previousSchedule ?? null,
+        });
         const branchLabel = withBranchPrefix(branchName);
 
         // 2. ผู้รับ
