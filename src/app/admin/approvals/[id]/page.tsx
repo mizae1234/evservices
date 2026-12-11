@@ -280,22 +280,22 @@ export default function AdminClaimReviewPage() {
                                             <dt className="text-sm text-gray-500">ทะเบียนรถ</dt>
                                             <dd className="font-medium text-gray-900">{claim.CarRegister}</dd>
                                         </div>
-                                        {claim.IsCheckMileage && (
-                                            <div className="flex gap-6">
-                                                <div>
-                                                    <dt className="text-sm text-gray-500">เลขไมล์ปัจจุบัน</dt>
-                                                    <dd className="font-medium text-gray-900">
-                                                        {claim.Mileage.toLocaleString()} กม.
-                                                    </dd>
-                                                </div>
-                                                <div>
-                                                    <dt className="text-sm text-gray-500">เลขไมล์ครั้งก่อน</dt>
-                                                    <dd className="font-medium text-gray-900">
-                                                        {claim.LastMileage.toLocaleString()} กม.
-                                                    </dd>
-                                                </div>
+                                        <div className="flex gap-6">
+                                            <div>
+                                                <dt className="text-sm text-gray-500">เลขไมล์</dt>
+                                                <dd className="font-medium text-gray-900">
+                                                    {(claim.LastMileage ?? 0).toLocaleString()} กม.
+                                                </dd>
                                             </div>
-                                        )}
+                                            {claim.IsCheckMileage && (
+                                                <div>
+                                                    <dt className="text-sm text-gray-500">ระยะเช็ค</dt>
+                                                    <dd className="font-medium text-gray-900">
+                                                        {(claim.Mileage ?? 0).toLocaleString()} กม.
+                                                    </dd>
+                                                </div>
+                                            )}
+                                        </div>
                                     </dl>
                                 </CardContent>
                             </Card>
