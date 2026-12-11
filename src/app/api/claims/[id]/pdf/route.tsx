@@ -236,6 +236,10 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         const vinNo = claim.VinNo || '';
         const lastMileage = claim.LastMileage?.toLocaleString() || '0';
         const claimDetail = claim.ClaimDetail || '-';
+        const formattedAmount = Number(claim.Amount || 0).toLocaleString('th-TH', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+        });
 
         // Create PDF document
         const ApprovalDocument = () => (
@@ -265,7 +269,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
                     </View>
 
                     <Text style={styles.bodyText}>
-                        บริษัท อีวีเซเว่น จำกัด ขอส่งรถยนต์ยี่ห้อ AION รุ่น {carModel} ทะเบียน {carRegister} {vinNo ? `VIN: ${vinNo}` : ''} เลขกิโลเมตร {lastMileage} KM. โดยมอบหมายให้ EV7 เข้ารับบริการในวันที่ {formattedServiceDate} ตามรายการต่อไปนี้
+                        บริษัท อีวีเซเว่น จำกัด ขอส่งรถยนต์ยี่ห้อ AION รุ่น {carModel} ทะเบียน {carRegister} {vinNo ? `VIN: ${vinNo}` : ''} เลขกิโลเมตร {lastMileage} KM. ราคา {formattedAmount} บาท โดยมอบหมายให้ EV7 เข้ารับบริการในวันที่ {formattedServiceDate} ตามรายการต่อไปนี้
                     </Text>
 
                     {claim.IsCheckMileage && (
